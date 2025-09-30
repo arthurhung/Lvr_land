@@ -33,7 +33,7 @@ class AsnycDownload(object):
             filepath = req['filepath']
             filename = req['filename']
             url = req['url']
-            with open(f'{filepath}{filename}', 'w') as f:
+            with open(f'{filepath}{filename}', 'w', encoding='utf-8') as f:
                 f.write(csv_content)
             logging.debug(f'{url} downloaded')
         except Exception as e:
@@ -42,36 +42,46 @@ class AsnycDownload(object):
 
     async def get_body(self, req):
         async with aiohttp.ClientSession() as session:
-            async with session.get(req.get('url'), timeout=30) as response:
+            async with session.get(req.get('url'), ssl=False,timeout=30) as response:
                 assert response.status == 200
                 csv_content = await response.text()
                 return csv_content
 
     async def get_results(self, req):
-        csv_content = await self.get_body(req)
-        if '系統發生錯誤，請洽系統管理人員' in csv_content:
-            url = req['url']
-            logging.error(f'{url} FILE not found')
-            return 'File not found'
+        url = req['url']
+        try:
+            csv_content = await self.get_body(req)
+        except Exception as e:
+            logging.error(f"[ERROR] Fetch {url} failed: {type(e).__name__}: {e}")
+            raise
+
+        logging.info(f"[OK] {url} fetched, size={len(csv_content)} bytes")
         self.__download_csv(req, csv_content)
         return 'Completed'
 
     async def handle_tasks(self, task_id):
         while not self.work_queue.empty():
             current_req = await self.work_queue.get()
+            url = current_req['url']
             try:
+                logging.debug(f"[TASK-{task_id}] Start downloading {url}")
                 task_status = await self.get_results(current_req)
-            except:
+                logging.debug(f"[TASK-{task_id}] {url} finished: {task_status}")
+            except Exception as e:
                 filename = current_req['filename']
-                logging.error(f'{filename} failed, start retry...')
+                logging.error(f"[TASK-{task_id}] {filename} failed with {type(e).__name__}: {e}, retrying...")
                 self.work_queue.put_nowait(current_req)
+
 
     def eventloop(self):
         [self.work_queue.put_nowait(req) for req in self.requests_obj]
         loop = asyncio.get_event_loop()
-        tasks = [self.handle_tasks(task_id) for task_id in range(self.max_threads)]
+        tasks = [loop.create_task(self.handle_tasks(task_id)) for task_id in range(self.max_threads)]
+        logging.info(f"[INFO] Start {len(tasks)} workers, queue size={self.work_queue.qsize()}")
         loop.run_until_complete(asyncio.wait(tasks))
+        logging.info(f"[INFO] All tasks completed, total results={len(self.results)}")
         loop.close()
+
 
 
 def get_history_seasons():
